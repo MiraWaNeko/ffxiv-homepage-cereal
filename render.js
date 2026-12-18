@@ -1,13 +1,15 @@
-// Dynamic cache busting for data.js
-const characterData = await import(`./data.js?v=${Date.now()}`).then(m => m.default);
+import characterData from './data.js';
 
 // Import configuration
 import CONFIG from './config.js';
+import { MSQ_EXPANSIONS } from './patch-definitions.js';
 
 // Define max levels for jobs that aren't 100
 const MAX_LEVELS = {
   // Blue Mage
   'Blue Mage': 80,
+  // Beastmaster
+  'Beastmaster': 50,
 
   // Phantom Jobs
   'Phantom Berserker': 3,
@@ -25,7 +27,15 @@ const MAX_LEVELS = {
   'Phantom Thief': 6,
   'Phantom Ranger': 6,
   'Phantom Cannoneer': 6,
-  'Phantom Freelancer': 16,
+  'Phantom Freelancer': 24,
+  'Phantom Ninja': 6,
+  'Phantom White Mage': 5,
+  'Phantom Black Mage': 5,
+  'Phantom Dragoon': 4,
+  'Phantom Summoner': 5,
+  'Phantom Blue Mage': 3,
+  'Phantom Red Mage': 6,
+  'Phantom Necromancer': 5
 };
 
 // Get max level for a job (defaults to 100)
@@ -54,6 +64,7 @@ const JOB_ROLES = {
     { name: 'Samurai', abbr: 'SAM' },
     { name: 'Reaper', abbr: 'RPR' },
     { name: 'Viper', abbr: 'VPR' },
+    { name: 'Beastmaster', abbr: 'BST' },
     { name: 'Bard', abbr: 'BRD' },
     { name: 'Machinist', abbr: 'MCH' },
     { name: 'Dancer', abbr: 'DNC' },
@@ -67,15 +78,23 @@ const JOB_ROLES = {
     { name: 'Phantom Knight', abbr: 'Knight' },
     { name: 'Phantom Monk', abbr: 'Monk' },
     { name: 'Phantom Thief', abbr: 'Thief' },
+    { name: 'Phantom Dragoon', abbr: 'Dragoon' },
+    { name: 'Phantom Ninja', abbr: 'Ninja' },
+    { name: 'Phantom Samurai', abbr: 'Samurai' },
     { name: 'Phantom Berserker', abbr: 'Berserker' },
     { name: 'Phantom Ranger', abbr: 'Ranger' },
-    { name: 'Phantom Samurai', abbr: 'Samurai' },
     { name: 'Phantom Mystic Knight', abbr: 'Mystic Knight' },
+    { name: 'Phantom White Mage', abbr: 'White Mage' },
+    { name: 'Phantom Black Mage', abbr: 'Black Mage' },
     { name: 'Phantom Time Mage', abbr: 'Time Mage' },
+    { name: 'Phantom Summoner', abbr: 'Summoner' },
+    { name: 'Phantom Blue Mage', abbr: 'Blue Mage' },
+    { name: 'Phantom Red Mage', abbr: 'Red Mage' },
     { name: 'Phantom Chemist', abbr: 'Chemist' },
     { name: 'Phantom Geomancer', abbr: 'Geomancer' },
     { name: 'Phantom Bard', abbr: 'Bard' },
     { name: 'Phantom Dancer', abbr: 'Dancer' },
+    { name: 'Phantom Necromancer', abbr: 'Necromancer' },
     { name: 'Phantom Oracle', abbr: 'Oracle' },
     { name: 'Phantom Cannoneer', abbr: 'Cannoneer' },
     { name: 'Phantom Gladiator', abbr: 'Gladiator' },
@@ -98,6 +117,33 @@ const JOB_ROLES = {
   ]
 };
 
+// Lodestone shows a class's precursor name (e.g. "Conjurer") until its
+// job is unlocked at level 30, at which point the row becomes the job
+// name (e.g. "White Mage") instead — the two never appear together.
+const JOB_BASE_CLASS = {
+  'Paladin': { name: 'Gladiator', abbr: 'GLA' },
+  'Warrior': { name: 'Marauder', abbr: 'MRD' },
+  'White Mage': { name: 'Conjurer', abbr: 'CNJ' },
+  'Scholar': { name: 'Arcanist', abbr: 'ACN' },
+  'Monk': { name: 'Pugilist', abbr: 'PGL' },
+  'Dragoon': { name: 'Lancer', abbr: 'LNC' },
+  'Ninja': { name: 'Rogue', abbr: 'ROG' },
+  'Bard': { name: 'Archer', abbr: 'ARC' },
+  'Black Mage': { name: 'Thaumaturge', abbr: 'THM' },
+  'Summoner': { name: 'Arcanist', abbr: 'ACN' }
+};
+
+// Before a job unlocks, show the precursor class's abbreviation and level
+// instead of the job's — e.g. "CNJ 23" rather than "WHM 23".
+function getJobDisplay(jobs, jobName, jobAbbr) {
+  const job = jobs.find(j => j.name === jobName);
+  if (job) return { abbr: jobAbbr, level: job.level };
+
+  const base = JOB_BASE_CLASS[jobName];
+  const baseJob = base && jobs.find(j => j.name === base.name);
+  return baseJob ? { abbr: base.abbr, level: baseJob.level } : { abbr: jobAbbr, level: 0 };
+}
+
 function getJobLevel(jobs, jobName) {
   const job = jobs.find(j => j.name === jobName);
   return job ? job.level : 0;
@@ -105,6 +151,10 @@ function getJobLevel(jobs, jobName) {
 
 function renderJobBadge(jobAbbr, level, maxLevel) {
   if (level === 0) {
+    if (CONFIG.display?.hideNotUnlockedJobs) {
+      return '';
+    }
+
     // Unlocked job with no level
     return `<span class="job-badge">
       <span class="job-abbr">${jobAbbr}</span>
@@ -119,6 +169,179 @@ function renderJobBadge(jobAbbr, level, maxLevel) {
       <span class="job-level">${level}</span>
     </span>`;
   }
+}
+
+function renderRelicBadge(relicData, type = 'weapon') {
+  const { name, abbr, expansion, completed, total, percentage, highestStage, inProgress, isComplete } = relicData;
+
+  // Determine badge class based on completion
+  let badgeClass = 'relic-badge';
+  if (isComplete || percentage === 100) {
+    badgeClass += ' complete';
+  } else if (inProgress || percentage > 0) {
+    badgeClass += ' in-progress';
+  } else {
+    badgeClass += ' not-started';
+  }
+
+  // Build the badge HTML
+  const stageInfo = highestStage ? `<div class="relic-stage">${highestStage}</div>` : '';
+  const progressBar = percentage > 0 ? `<div class="relic-progress"><div class="relic-progress-bar" style="width: ${percentage}%"></div></div>` : '';
+
+  const progressBars = `<div class="relic-progress-bars">
+    ${relicData.stages.map(stage => {
+    const stagePercentage = stage.total > 0 ? Math.round((stage.completed / stage.total) * 100) : 0;
+    return `
+        <div class="relic-progress-bar-container" title="${stage.name}">
+          <div class="relic-progress"><div class="relic-progress-bar" style="width: ${stagePercentage}%"></div></div>
+          <div class="relic-progress-bar-label">${stage.name}</div>
+        </div>
+      `;
+  }).join('')}
+  </div>`;
+
+  return `
+    <div class="${badgeClass}" title="${name} - ${expansion}${highestStage ? ' (' + highestStage + ')' : ''}\n${completed}/${total} ${type}s completed">
+      <div class="relic-name">${abbr}</div>
+      ${stageInfo}
+      <div class="relic-completion">${completed}/${total}</div>
+      ${progressBars}
+    </div>
+  `;
+}
+
+function renderProgressBadge(title, data) {
+  if (!data || data.total === 0) return '';
+
+  const { completed, total, percentage } = data;
+  const badgeClass = percentage === 100 ? 'progress-badge complete' : 'progress-badge';
+
+  return `
+    <div class="${badgeClass}">
+      <div class="progress-header">
+        <span class="progress-title">${title}</span>
+      </div>
+      <div class="progress-bar-track"><div class="progress-bar-fill" style="width: ${percentage}%"></div></div>
+    </div>
+  `;
+}
+
+// Folds chronologically-sorted patch entries (e.g. "2.0", "2.2", "3.0", ...)
+// into contiguous expansion buckets (2.x, 3.x, ...) for grouping the bar.
+function groupPatchesByExpansion(patches) {
+  const groups = [];
+
+  for (const p of patches) {
+    const major = p.patch.split('.')[0];
+    const lastGroup = groups[groups.length - 1];
+
+    if (lastGroup && lastGroup.major === major) {
+      lastGroup.patches.push(p);
+      lastGroup.total += p.total;
+    } else {
+      groups.push({ major, patches: [p], total: p.total });
+    }
+  }
+
+  return groups;
+}
+
+// MSQ progress as a bar segmented by patch, sized by how many MSQ
+// achievements shipped in that patch and grouped by expansion. Segments
+// before the current one are solid (fully cleared); the first not-yet-cleared
+// patch pulses to mark it as the "next" one; everything after sits dim and
+// unfilled.
+function renderMSQProgressBar(msq) {
+  if (!msq || msq.total === 0 || !msq.patches || msq.patches.length === 0) return '';
+
+  const { completed, total } = msq;
+  const badgeClass = completed === total ? 'progress-badge complete' : 'progress-badge';
+  const expansionGroups = groupPatchesByExpansion(msq.patches);
+
+  const labelsHTML = expansionGroups.map(g => {
+    const expansion = MSQ_EXPANSIONS[g.major];
+    return `<span class="msq-expansion-label" style="flex-grow: ${g.total}" data-tooltip="${expansion?.name || g.major}">${expansion?.abbr || g.major}</span>`;
+  }).join('');
+
+  const groupsHTML = expansionGroups.map(g => {
+    const segmentsHTML = g.patches.map(p => {
+      const stateClass = p.percentage === 100 ? 'complete' : p.isCurrent ? 'current' : 'upcoming';
+      return `
+        <div class="msq-patch-segment ${stateClass}" style="flex-grow: ${p.total}" data-tooltip="Patch ${p.patch}">
+          <div class="msq-patch-fill" style="width: ${p.percentage}%"></div>
+        </div>
+      `;
+    }).join('');
+    return `<div class="msq-expansion-group" style="flex-grow: ${g.total}">${segmentsHTML}</div>`;
+  }).join('');
+
+  return `
+    <div class="${badgeClass}" title="Main Scenario">
+      <div class="progress-header">
+        <span class="progress-title">Main Scenario</span>
+      </div>
+      <div class="msq-expansion-labels">${labelsHTML}</div>
+      <div class="msq-patch-bar">${groupsHTML}</div>
+    </div>
+  `;
+}
+
+function renderRelicSection(relics) {
+  if (!relics) return '';
+
+  const weaponRelics = relics.weapons || {};
+  const toolRelics = relics.tools || {};
+
+  // Filter out relics with no progress or data
+  const weaponEntries = Object.entries(weaponRelics).filter(([_, data]) => data.total > 0);
+  const toolEntries = Object.entries(toolRelics).filter(([_, data]) => data.total > 0);
+
+  if (weaponEntries.length === 0 && toolEntries.length === 0) {
+    return '';
+  }
+
+  let relicsHTML = '<div class="relic-section">';
+
+  // Render weapon relics
+  if (weaponEntries.length > 0 && (!CONFIG.display?.hideEmptyRelics || weaponEntries.some(([_, data]) => data.percentage > 0))) {
+    relicsHTML += '<div class="relic-category">';
+    relicsHTML += '<div class="relic-category-title">Relic Weapons</div>';
+    relicsHTML += '<div class="relic-list">';
+
+    for (const [key, data] of weaponEntries) {
+      if (CONFIG.display?.hideEmptyRelics && data.percentage === 0) continue;
+      relicsHTML += renderRelicBadge(data, 'weapon');
+    }
+
+    relicsHTML += '</div></div>';
+  }
+
+  // Render tool relics
+  if (toolEntries.length > 0 && (!CONFIG.display?.hideEmptyRelics || toolEntries.some(([_, data]) => data.percentage > 0))) {
+    relicsHTML += '<div class="relic-category">';
+    relicsHTML += '<div class="relic-category-title">Relic Tools</div>';
+    relicsHTML += '<div class="relic-list">';
+
+    for (const [key, data] of toolEntries) {
+      if (CONFIG.display?.hideEmptyRelics && data.percentage === 0) continue;
+      relicsHTML += renderRelicBadge(data, 'tool');
+    }
+
+    relicsHTML += '</div></div>';
+  }
+
+  relicsHTML += '</div>';
+  return relicsHTML;
+}
+
+// Format an ISO date string into a short display date (e.g. "Jun 15, 2024")
+function formatEarnedDate(isoString) {
+  if (!isoString) return null;
+  return new Date(isoString).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric'
+  });
 }
 
 function renderCharacterCard(character, index) {
@@ -141,89 +364,156 @@ function renderCharacterCard(character, index) {
 
   let jobCategoriesHTML = '';
 
-  // Tanks
-  jobCategoriesHTML += `
-    <div class="job-category">
-      <div class="job-category-title">Tanks</div>
-      <div class="job-list">
-        ${JOB_ROLES.tanks.map(job => {
-          const level = getJobLevel(allJobs, job.name);
-          const maxLevel = getMaxLevel(job.name);
-          return renderJobBadge(job.abbr, level, maxLevel);
-        }).join('')}
-      </div>
-    </div>
-  `;
+  const tanksRender = JOB_ROLES.tanks.map(job => {
+    const { abbr, level } = getJobDisplay(allJobs, job.name, job.abbr);
+    const maxLevel = getMaxLevel(job.name);
+    return renderJobBadge(abbr, level, maxLevel);
+  }).join('');
+  const hasTanks = tanksRender.trim() !== '';
 
-  // Healers
-  jobCategoriesHTML += `
-    <div class="job-category">
-      <div class="job-category-title">Healers</div>
-      <div class="job-list">
-        ${JOB_ROLES.healers.map(job => {
-          const level = getJobLevel(allJobs, job.name);
-          const maxLevel = getMaxLevel(job.name);
-          return renderJobBadge(job.abbr, level, maxLevel);
-        }).join('')}
-      </div>
-    </div>
-  `;
+  const healersRender = JOB_ROLES.healers.map(job => {
+    const { abbr, level } = getJobDisplay(allJobs, job.name, job.abbr);
+    const maxLevel = getMaxLevel(job.name);
+    return renderJobBadge(abbr, level, maxLevel);
+  }).join('');
+  const hasHealers = healersRender.trim() !== '';
 
-  // DPS
-  jobCategoriesHTML += `
-    <div class="job-category">
-      <div class="job-category-title">DPS</div>
-      <div class="job-list">
-        ${JOB_ROLES.dps.map(job => {
-          const level = getJobLevel(allJobs, job.name);
-          const maxLevel = getMaxLevel(job.name);
-          return renderJobBadge(job.abbr, level, maxLevel);
-        }).join('')}
-      </div>
-    </div>
-  `;
+  const dpsRender = JOB_ROLES.dps.map(job => {
+    const { abbr, level } = getJobDisplay(allJobs, job.name, job.abbr);
+    const maxLevel = getMaxLevel(job.name);
+    return renderJobBadge(abbr, level, maxLevel);
+  }).join('');
+  const hasDPS = dpsRender.trim() !== '';
 
-  // Crafters
-  jobCategoriesHTML += `
-    <div class="job-category">
-      <div class="job-category-title">Crafters</div>
-      <div class="job-list">
-        ${JOB_ROLES.crafters.map(job => {
-          const level = getJobLevel(allJobs, job.name);
-          const maxLevel = getMaxLevel(job.name);
-          return renderJobBadge(job.abbr, level, maxLevel);
-        }).join('')}
+  // Tanks / Healers / DPS
+  if (CONFIG.display?.combineTanksHealersDPS) {
+    jobCategoriesHTML += `
+      <div class="job-category">
+        <div class="job-category-title">${CONFIG.display?.useDisciplesTitles ? 'Disciples of War and Magic' : 'Combat Jobs'}</div>
+        ${!hasTanks ? '' : `
+        <div class="job-list ${hasHealers || hasDPS ? 'job-list-divider' : ''}">
+          ${tanksRender}
+        </div>
+        `}
+        ${!hasHealers ? '' : `
+        <div class="job-list ${hasDPS ? 'job-list-divider' : ''}">
+          ${healersRender}
+        </div>
+        `}
+        ${!hasDPS ? '' : `
+        <div class="job-list">
+          ${dpsRender}
+        </div>
+        `}
       </div>
-    </div>
-  `;
+    `;
+  } else {
+    if (hasTanks) {
+      jobCategoriesHTML += `
+        <div class="job-category">
+          <div class="job-category-title">Tanks</div>
+          <div class="job-list">
+            ${tanksRender}
+          </div>
+        </div>
+      `;
+    }
 
-  // Gatherers
-  jobCategoriesHTML += `
-    <div class="job-category">
-      <div class="job-category-title">Gatherers</div>
-      <div class="job-list">
-        ${JOB_ROLES.gatherers.map(job => {
-          const level = getJobLevel(allJobs, job.name);
-          const maxLevel = getMaxLevel(job.name);
-          return renderJobBadge(job.abbr, level, maxLevel);
-        }).join('')}
-      </div>
-    </div>
-  `;
+    if (hasHealers) {
+      jobCategoriesHTML += `
+        <div class="job-category">
+          <div class="job-category-title">Healers</div>
+          <div class="job-list">
+            ${healersRender}
+          </div>
+        </div>
+      `;
+    }
 
-  // Phantom Jobs (Marionette/Eureka/Bozja)
-  jobCategoriesHTML += `
-    <div class="job-category">
-      <div class="job-category-title">Phantom Jobs</div>
-      <div class="job-list">
-        ${JOB_ROLES.phantom.map(job => {
-          const level = getJobLevel(allJobs, job.name);
-          const maxLevel = getMaxLevel(job.name);
-          return renderJobBadge(job.abbr, level, maxLevel);
-        }).join('')}
+    if (hasDPS) {
+      jobCategoriesHTML += `
+        <div class="job-category">
+          <div class="job-category-title">DPS</div>
+          <div class="job-list">
+            ${dpsRender}
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  // Occult Crescent (Knowledge Level + Phantom Jobs)
+  const hasOccultProgress = (jobs.knowledgeLevel || 0) > 0 || (jobs.phantom || []).length > 0;
+  if (hasOccultProgress || !CONFIG.display?.hideEmptyOccultCrescent) {
+    jobCategoriesHTML += `
+      <div class="job-category">
+        <div class="job-category-title">Occult Crescent</div>
+        <div class="job-list job-list-divider">
+          ${renderJobBadge('Knowledge Level', jobs.knowledgeLevel || 0, 40)}
+        </div>
+        <div class="job-list">
+          ${JOB_ROLES.phantom.map(job => {
+      const level = getJobLevel(allJobs, job.name);
+      const maxLevel = getMaxLevel(job.name);
+      return renderJobBadge(job.abbr, level, maxLevel);
+    }).join('')}
+        </div>
       </div>
-    </div>
-  `;
+    `;
+  }
+
+  const craftersRender = JOB_ROLES.crafters.map(job => {
+    const level = getJobLevel(allJobs, job.name);
+    const maxLevel = getMaxLevel(job.name);
+    return renderJobBadge(job.abbr, level, maxLevel);
+  }).join('');
+  const hasCrafters = craftersRender.trim() !== '';
+
+  const gatherersRender = JOB_ROLES.gatherers.map(job => {
+    const level = getJobLevel(allJobs, job.name);
+    const maxLevel = getMaxLevel(job.name);
+    return renderJobBadge(job.abbr, level, maxLevel);
+  }).join('');
+  const hasGatherers = gatherersRender.trim() !== '';
+
+  if (hasCrafters || hasGatherers) {
+    // Crafters & Gatherers
+    if (CONFIG.display?.combineCraftersAndGatherers) {
+      jobCategoriesHTML += `
+      <div class="job-category">
+        <div class="job-category-title">${CONFIG.display?.useDisciplesTitles ? 'Disciples of the Hand and Land' : 'Crafters &amp; Gatherers'}</div>
+        ${!hasCrafters ? '' : `<div class="job-list ${hasCrafters ? 'job-list-divider' : ''}">
+          ${craftersRender}
+        </div>`}
+        ${!hasGatherers ? '' : `<div class="job-list">
+          ${gatherersRender}
+        </div>`}
+      </div>
+    `;
+    } else {
+      if (hasCrafters) {
+        jobCategoriesHTML += `
+      <div class="job-category">
+        <div class="job-category-title">${CONFIG.display?.useDisciplesTitles ? 'Disciples of the Hand' : 'Crafters'}</div>
+        <div class="job-list">
+          ${craftersRender}
+        </div>
+      </div>
+    `;
+      }
+
+      if (hasGatherers) {
+        jobCategoriesHTML += `
+      <div class="job-category">
+        <div class="job-category-title">${CONFIG.display?.useDisciplesTitles ? 'Disciples of the Land' : 'Gatherers'}</div>
+        <div class="job-list">
+          ${gatherersRender}
+        </div>
+      </div>
+    `;
+      }
+    }
+  }
 
   // Build HTML based on image position
   const imageHTML = `
@@ -243,6 +533,17 @@ function renderCharacterCard(character, index) {
         `
       : '';
 
+    const firstEarned = formatEarnedDate(achievements.firstEarnedAt);
+    const latestEarned = formatEarnedDate(achievements.latestEarnedAt);
+    const earnedDatesHTML = (firstEarned || latestEarned)
+      ? `
+          <div class="achievement-updated">
+            ${firstEarned ? `First achievement earned ${firstEarned}<br>` : ''}
+            ${latestEarned ? `Latest achievement earned ${latestEarned}` : ''}
+          </div>
+        `
+      : '';
+
     achievementsHTML = `
       <div class="achievement-badge">
         <div class="achievement-total">${achievements.allScore.toLocaleString()}</div>
@@ -251,10 +552,17 @@ function renderCharacterCard(character, index) {
           <div class="achievement-value">${achievements.allScore.toLocaleString()}</div>
           <div class="achievement-desc">All achievement points earned</div>
           ${baseScoreHTML}
+          ${earnedDatesHTML}
         </div>
       </div>
     `;
   }
+
+  // Render relic and achievement-set progress if we have data for them
+  const relicHTML = achievements && CONFIG.display?.showRelicProgress && achievements.relics ? renderRelicSection(achievements.relics) : '';
+  const msqHTML = achievements && CONFIG.display?.showMSQProgress ? renderMSQProgressBar(achievements.msq) : '';
+  const raidsHTML = achievements ? renderProgressBadge('Raid Clears', achievements.raids) : '';
+  const explorationHTML = achievements && CONFIG.display?.showExplorationProgress ? renderProgressBadge('Mapping the Realm', achievements.exploration) : '';
 
   const infoHTML = `
     <div class="character-info">
@@ -263,6 +571,9 @@ function renderCharacterCard(character, index) {
       <div class="job-categories">
         ${jobCategoriesHTML}
       </div>
+      ${msqHTML}
+      ${explorationHTML}
+      ${relicHTML}
       <div class="last-updated">Last updated: ${formattedDate}</div>
     </div>
   `;
